@@ -242,4 +242,19 @@ describe("overlay UI", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(document.activeElement).toBe(frame);
   });
+
+  it("applies the scale from the payload to cancel page zoom", async () => {
+    const { overlay } = await loadOverlay();
+    const panelZoom = (): string | undefined =>
+      overlay
+        .overlayShadowRoot()
+        ?.querySelector<HTMLElement>(".ctrl-tab-panel")
+        ?.style.getPropertyValue("--ct-zoom");
+
+    overlay.showSwitcher({ ...payload, scale: 4 });
+    expect(panelZoom()).toBe("4");
+
+    overlay.showSwitcher(payload);
+    expect(panelZoom()).toBe("");
+  });
 });

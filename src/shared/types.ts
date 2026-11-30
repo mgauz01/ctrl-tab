@@ -10,6 +10,11 @@ export interface SwitcherPayload {
   tabs: SwitcherTab[];
   selectedIndex: number;
   windowId: number;
+  /**
+   * Factor that cancels the tab's page zoom, so the switcher is the same size
+   * on every page. Absent means 1.
+   */
+  scale?: number;
 }
 
 export type BackgroundMessage =
