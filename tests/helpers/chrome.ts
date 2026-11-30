@@ -174,6 +174,8 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
       update: vi.fn(async () => undefined),
       sendMessage: vi.fn(async () => ({ ok: true })),
       captureVisibleTab: vi.fn(async () => "data:image/jpeg;base64,dGVzdA=="),
+      getZoom: vi.fn(async () => 1),
+      getZoomSettings: vi.fn(async () => ({ defaultZoomFactor: 1 })),
       onActivated: tabActivated,
       onRemoved: tabRemoved,
       onDetached: tabDetached,

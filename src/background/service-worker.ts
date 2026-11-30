@@ -127,6 +127,23 @@ async function resolveSwitcherTabs(windowId: number): Promise<SwitcherTab[]> {
   return out;
 }
 
+/**
+ * Page zoom scales everything a page draws, the switcher included. Returns the
+ * factor that brings the switcher back to its size at the browser's default zoom.
+ */
+async function zoomCorrection(tabId: number): Promise<number> {
+  try {
+    const [zoom, settings] = await Promise.all([
+      chrome.tabs.getZoom(tabId),
+      chrome.tabs.getZoomSettings(tabId),
+    ]);
+    const scale = (settings.defaultZoomFactor ?? 1) / zoom;
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+  } catch {
+    return 1;
+  }
+}
+
 function clearSwitcherTimeout(windowId: number): void {
   const t = switcherTimeouts.get(windowId);
   if (t) {
@@ -363,7 +380,14 @@ async function showSwitcher(
   removedWindows.delete(windowId);
   openingSwitchers.add(windowId);
   try {
-    const tabs = await resolveSwitcherTabs(windowId);
+    const resolving = resolveSwitcherTabs(windowId);
+    const active =
+      knownActive ?? (await chrome.tabs.query({ active: true, windowId }))[0];
+    const injectable = active?.id != null && isInjectableUrl(active.url);
+    const [tabs, scale] = await Promise.all([
+      resolving,
+      injectable ? zoomCorrection(active.id!) : 1,
+    ]);
     if (tabs.length === 0) return;
 
     const payload: SwitcherPayload = {
@@ -372,12 +396,13 @@ async function showSwitcher(
       windowId,
     };
 
-    const active =
-      knownActive ?? (await chrome.tabs.query({ active: true, windowId }))[0];
-    if (active?.id != null && isInjectableUrl(active.url)) {
+    if (active?.id != null && injectable) {
       let released: boolean | null = null;
       try {
-        released = await injectOverlay(active.id, payload);
+        released = await injectOverlay(
+          active.id,
+          scale === 1 ? payload : { ...payload, scale }
+        );
       } catch {
         /* fall through to the popup */
       }

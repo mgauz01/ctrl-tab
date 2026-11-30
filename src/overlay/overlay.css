@@ -25,11 +25,14 @@
   --ct-hint: rgba(255, 255, 255, 0.55);
   --ct-border: rgba(255, 255, 255, 0.12);
 
+  /* Set from the payload to cancel the page zoom of the tab. */
+  zoom: var(--ct-zoom, 1);
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 42vh;
+  /* Zoom also scales viewport units; divide so the panel stays 42% tall. */
+  height: calc(42vh / var(--ct-zoom, 1));
   max-height: 420px;
   display: flex;
   flex-direction: column;

@@ -232,6 +232,43 @@ test("unpacked extension injects the switcher into a page and switches tabs", as
     await expect(second.locator("#ctrl-tab-root")).toHaveCount(0);
     await expect.poll(activeUrl).toBe("https://switcher.test/a");
 
+    // Page zoom must not change the switcher's size on screen.
+    const setZoom = async (factor) =>
+      await worker.evaluate(async (zoom) => {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          lastFocusedWindow: true,
+        });
+        await chrome.tabs.setZoom(tab.id, zoom);
+      }, factor);
+    const switcherHeightOnScreen = async (page) => {
+      await page.keyboard.down("Control");
+      await openSwitcher();
+      await expect(page.locator("#ctrl-tab-root")).toBeVisible();
+      // The shadow root is closed, so find the panel's top edge by hit testing.
+      const height = await page.evaluate(() => {
+        const host = document.getElementById("ctrl-tab-root");
+        let top = innerHeight;
+        for (let y = innerHeight - 1; y >= 0; y -= 1) {
+          if (document.elementFromPoint(innerWidth / 2, y) !== host) break;
+          top = y;
+        }
+        return Math.round((innerHeight - top) * devicePixelRatio);
+      });
+      await page.keyboard.press("Escape");
+      await page.keyboard.up("Control");
+      await expect(page.locator("#ctrl-tab-root")).toHaveCount(0);
+      return height;
+    };
+    await first.bringToFront();
+    const normalHeight = await switcherHeightOnScreen(first);
+    expect(normalHeight).toBeGreaterThan(200);
+    await setZoom(0.25);
+    await expect.poll(async () => await first.evaluate(() => devicePixelRatio)).toBe(0.25);
+    const zoomedHeight = await switcherHeightOnScreen(first);
+    expect(Math.abs(zoomedHeight - normalHeight)).toBeLessThanOrEqual(2);
+    await setZoom(1);
+
     const extensionPage = await context.newPage();
     await extensionPage.goto(
       `chrome-extension://${extensionId}/dist/fallback.html`

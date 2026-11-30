@@ -248,6 +248,9 @@ export function showSwitcher(
 
   const panel = document.createElement("div");
   panel.className = "ctrl-tab-panel";
+  if (data.scale != null && data.scale > 0 && data.scale !== 1) {
+    panel.style.setProperty("--ct-zoom", String(data.scale));
+  }
 
   const hint = document.createElement("p");
   hint.className = "ctrl-tab-hint";

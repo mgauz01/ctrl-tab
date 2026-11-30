@@ -651,4 +651,37 @@ describe("service worker integration", () => {
       files: ["dist/overlay.js"],
     });
   });
+
+  it("sends a scale that cancels the tab's page zoom", async () => {
+    const active = makeTab(1, 10, true, "https://example.test/1");
+    const recent = makeTab(2, 10, false, "https://example.test/2");
+    const mock = installChromeMock({
+      tabs: [active, recent],
+      windows: [
+        {
+          id: 10,
+          focused: true,
+          incognito: false,
+          alwaysOnTop: false,
+          type: "normal",
+          tabs: [active, recent],
+        },
+      ],
+    });
+    // The tab is at 25% while the browser default is 90%.
+    mock.chrome.tabs.getZoom.mockResolvedValue(0.25);
+    mock.chrome.tabs.getZoomSettings.mockResolvedValue({ defaultZoomFactor: 0.9 });
+    await import("../../src/background/service-worker.js");
+    await flushMicrotasks();
+
+    const opening = mock.events.command.emit("open-switcher", active);
+    await vi.advanceTimersByTimeAsync(0);
+    await opening;
+
+    const shown = mock.chrome.tabs.sendMessage.mock.calls.at(-1) as unknown as [
+      number,
+      { payload: { scale?: number } },
+    ];
+    expect(shown[1].payload.scale).toBeCloseTo(3.6);
+  });
 });
