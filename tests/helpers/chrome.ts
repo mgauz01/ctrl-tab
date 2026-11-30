@@ -43,6 +43,7 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
   const tabRemoved = new MockEvent<[number, chrome.tabs.TabRemoveInfo]>();
   const tabDetached = new MockEvent<[number, chrome.tabs.TabDetachInfo]>();
   const tabAttached = new MockEvent<[number, chrome.tabs.TabAttachInfo]>();
+  const tabReplaced = new MockEvent<[number, number]>();
   const tabUpdated = new MockEvent<
     [number, chrome.tabs.TabChangeInfo, chrome.tabs.Tab]
   >();
@@ -177,6 +178,7 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
       onRemoved: tabRemoved,
       onDetached: tabDetached,
       onAttached: tabAttached,
+      onReplaced: tabReplaced,
       onUpdated: tabUpdated,
     },
     windows: {
@@ -200,6 +202,7 @@ export function installChromeMock(options: ChromeMockOptions = {}) {
       tabRemoved,
       tabDetached,
       tabAttached,
+      tabReplaced,
       tabUpdated,
       windowRemoved,
     },

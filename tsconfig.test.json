@@ -5,6 +5,7 @@
   },
   "include": [
     "tests/**/*.ts",
+    "src/**/*.d.ts",
     "vitest.config.ts"
   ]
 }

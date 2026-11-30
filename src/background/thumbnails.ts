@@ -40,23 +40,21 @@ export async function captureTabThumbnail(
   }
 }
 
-async function resizeDataUrl(dataUrl: string, maxWidth: number): Promise<string> {
+async function resizeDataUrl(dataUrl: string, width: number): Promise<string> {
   const blob = await (await fetch(dataUrl)).blob();
-  const bitmap = await createImageBitmap(blob);
-  if (bitmap.width <= maxWidth) {
-    bitmap.close();
-    return dataUrl;
-  }
-  const scale = maxWidth / bitmap.width;
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
-  const canvas = new OffscreenCanvas(w, h);
+  // Scale while decoding, so the full-size screenshot is never held as a
+  // bitmap. The height follows the width to keep the aspect ratio.
+  const bitmap = await createImageBitmap(blob, {
+    resizeWidth: width,
+    resizeQuality: "low",
+  });
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     bitmap.close();
     return dataUrl;
   }
-  ctx.drawImage(bitmap, 0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0);
   bitmap.close();
   const out = await canvas.convertToBlob({
     type: "image/jpeg",
@@ -65,13 +63,14 @@ async function resizeDataUrl(dataUrl: string, maxWidth: number): Promise<string>
   return blobToDataUrl(out);
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  // Convert in chunks: spreading a whole image into one call can overflow the stack.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `data:${blob.type};base64,${btoa(binary)}`;
 }
 
 export async function getThumbnails(

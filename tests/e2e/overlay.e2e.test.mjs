@@ -40,11 +40,8 @@ test("built overlay renders, cycles, and commits the selected tab", async ({
   });
   await page.goto("about:blank");
   await page.setContent("<!doctype html><html><body><main>Host page</main></body></html>");
-  await page.addStyleTag({ path: path.join(projectRoot, "dist/overlay.css") });
-  await page.addScriptTag({
-    path: path.join(projectRoot, "dist/overlay.js"),
-    type: "module",
-  });
+  // A classic script, as chrome.scripting.executeScript runs it.
+  await page.addScriptTag({ path: path.join(projectRoot, "dist/overlay.js") });
 
   await page.evaluate(async () => {
     await window.__deliverExtensionMessage({
@@ -62,16 +59,18 @@ test("built overlay renders, cycles, and commits the selected tab", async ({
   });
 
   await expect(page.locator("#ctrl-tab-root")).toBeVisible();
-  await expect(page.locator(".ctrl-tab-hint")).toContainText("Release Ctrl");
-  await expect(page.locator(".ctrl-tab-card")).toHaveCount(3);
-  await expect(page.locator(".ctrl-tab-card.is-selected .ctrl-tab-title")).toHaveText(
-    "Recent"
-  );
+  // The switcher lives in a closed shadow root: the page sees the host only.
+  await expect(page.locator(".ctrl-tab-card")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => ({
+      shadowRoot: document.getElementById("ctrl-tab-root").shadowRoot,
+      position: getComputedStyle(document.getElementById("ctrl-tab-root")).position,
+      pageText: document.documentElement.innerText,
+    }))
+  ).toEqual({ shadowRoot: null, position: "fixed", pageText: "Host page" });
 
+  // Tab moves the selection from "Recent" to "Older".
   await page.keyboard.press("Tab");
-  await expect(page.locator(".ctrl-tab-card.is-selected .ctrl-tab-title")).toHaveText(
-    "Older"
-  );
 
   await page.keyboard.down("Control");
   await page.keyboard.up("Control");
@@ -81,7 +80,7 @@ test("built overlay renders, cycles, and commits the selected tab", async ({
     .toContainEqual({ type: "COMMIT", tabId: 3, windowId: 10 });
 });
 
-test("unpacked extension starts its service worker and exposes the fallback page", async () => {
+test("unpacked extension injects the switcher into a page and switches tabs", async () => {
   const userDataDir = await mkdtemp(path.join(tmpdir(), "ctrl-tab-e2e-"));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium",
@@ -93,6 +92,25 @@ test("unpacked extension starts its service worker and exposes the fallback page
   });
 
   try {
+    // A strict policy: the switcher must not depend on inline page styles.
+    await context.route("https://switcher.test/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        headers: {
+          "content-security-policy":
+            "default-src 'none'; style-src 'self'; img-src data:; frame-src https://frame.test",
+        },
+        body: '<!doctype html><title>Host</title><body><h1>Host page</h1><iframe id="frame" src="https://frame.test/inner"></iframe>',
+      })
+    );
+    await context.route("https://frame.test/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: '<!doctype html><body><input id="inner">',
+      })
+    );
     let [worker] = context.serviceWorkers();
     worker ??= await context.waitForEvent("serviceworker");
     const extensionId = new URL(worker.url()).host;
@@ -103,6 +121,116 @@ test("unpacked extension starts its service worker and exposes the fallback page
       "open-switcher",
       "open-switcher-back",
     ]);
+
+    const first = await context.newPage();
+    await first.goto("https://switcher.test/a");
+    const second = await context.newPage();
+    await second.goto("https://switcher.test/b");
+    await second.bringToFront();
+
+    // A screenshot of the active tab is stored at thumbnail width.
+    await expect
+      .poll(
+        async () =>
+          await worker.evaluate(async () => {
+            const [tab] = await chrome.tabs.query({
+              active: true,
+              lastFocusedWindow: true,
+            });
+            const key = `thumb:${tab.id}`;
+            const url = (await chrome.storage.session.get(key))[key];
+            if (typeof url !== "string") return null;
+            const bitmap = await createImageBitmap(await (await fetch(url)).blob());
+            return bitmap.width;
+          }),
+        { timeout: 10_000 }
+      )
+      .toBe(240);
+
+    // Playwright cannot press a browser-level shortcut, so fire the command.
+    await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        lastFocusedWindow: true,
+      });
+      chrome.commands.onCommand.dispatch("open-switcher", tab);
+    });
+
+    await expect(second.locator("#ctrl-tab-root")).toBeVisible();
+    expect(
+      await second.evaluate(() => {
+        const host = document.getElementById("ctrl-tab-root");
+        return {
+          shadowRoot: host.shadowRoot,
+          position: getComputedStyle(host).position,
+        };
+      })
+    ).toEqual({ shadowRoot: null, position: "fixed" });
+
+    // Releasing the shortcut key lands on the previous tab.
+    await second.keyboard.down("Control");
+    await second.keyboard.up("Control");
+    await expect(second.locator("#ctrl-tab-root")).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          await worker.evaluate(
+            async () =>
+              (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
+                ?.url
+          )
+      )
+      .toBe("https://switcher.test/a");
+
+    // Quick tap: the key goes down and up before the switcher can open.
+    // The tab must switch at once, with no switcher left on screen.
+    const openSwitcher = async () =>
+      await worker.evaluate(async () => {
+        const [tab] = await chrome.tabs.query({
+          active: true,
+          lastFocusedWindow: true,
+        });
+        chrome.commands.onCommand.dispatch("open-switcher", tab);
+      });
+    const activeUrl = async () =>
+      await worker.evaluate(
+        async () =>
+          (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
+            ?.url
+      );
+    await second.bringToFront();
+    // The script is loaded into a tab 400 ms after the tab becomes active.
+    await expect
+      .poll(async () => {
+        try {
+          return await worker.evaluate(async () => {
+            const [tab] = await chrome.tabs.query({
+              active: true,
+              lastFocusedWindow: true,
+            });
+            return await chrome.tabs.sendMessage(tab.id, { type: "ctrl-tab:ping" });
+          });
+        } catch {
+          return null;
+        }
+      })
+      .toEqual({ ok: true });
+    await second.locator("h1").click();
+    await second.keyboard.down("Control");
+    await second.keyboard.up("Control");
+    await openSwitcher();
+    await expect.poll(activeUrl).toBe("https://switcher.test/a");
+    await expect(second.locator("#ctrl-tab-root")).toHaveCount(0);
+
+    // Focus inside a frame: the key release must still reach the switcher.
+    await second.bringToFront();
+    await second.frameLocator("#frame").locator("#inner").click();
+    await second.keyboard.down("Control");
+    await openSwitcher();
+    await expect(second.locator("#ctrl-tab-root")).toBeVisible();
+    await second.keyboard.up("Control");
+    await expect(second.locator("#ctrl-tab-root")).toHaveCount(0);
+    await expect.poll(activeUrl).toBe("https://switcher.test/a");
 
     const extensionPage = await context.newPage();
     await extensionPage.goto(

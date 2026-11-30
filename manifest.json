@@ -13,22 +13,16 @@
     "open-switcher": {
       "suggested_key": {
         "default": "Ctrl+Q",
-        "mac": "Ctrl+Q"
+        "mac": "MacCtrl+Q"
       },
       "description": "Open switcher / cycle to next recent tab"
     },
     "open-switcher-back": {
       "suggested_key": {
         "default": "Ctrl+Shift+Q",
-        "mac": "Ctrl+Shift+Q"
+        "mac": "MacCtrl+Shift+Q"
       },
       "description": "Open switcher / cycle to previous recent tab"
     }
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["dist/overlay.css"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }

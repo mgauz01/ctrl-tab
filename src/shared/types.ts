@@ -20,3 +20,11 @@ export type BackgroundMessage =
 export const OVERLAY_SHOW = "ctrl-tab:show" as const;
 export const OVERLAY_HIDE = "ctrl-tab:hide" as const;
 export const OVERLAY_STEP = "ctrl-tab:step" as const;
+export const OVERLAY_PING = "ctrl-tab:ping" as const;
+
+/** The page's answer to OVERLAY_SHOW. */
+export interface ShowResponse {
+  ok: true;
+  /** The shortcut key was already released: switch now, show nothing. */
+  released?: boolean;
+}

@@ -485,4 +485,170 @@ describe("service worker integration", () => {
     expect(mock.chrome.storage.session.get).toHaveBeenCalledTimes(3);
     expect(mock.chrome.windows.create).toHaveBeenCalledOnce();
   });
+
+  it("injects the overlay script into a web page and fills five slots from the whole stack", async () => {
+    const tabs = [1, 2, 3, 4, 5, 6, 7].map((id) =>
+      makeTab(id, 10, id === 1, `https://example.test/${id}`)
+    );
+    tabs[2]!.discarded = true;
+    const mock = installChromeMock({
+      tabs,
+      windows: [
+        {
+          id: 10,
+          focused: true,
+          incognito: false,
+          alwaysOnTop: false,
+          type: "normal",
+          tabs,
+        },
+      ],
+      storage: { "mru:stacks": { "10": [1, 2, 3, 4, 5, 6, 7] } },
+    });
+    const realGet = mock.chrome.tabs.get.getMockImplementation()!;
+    mock.chrome.tabs.get.mockImplementation(async (tabId: number) => {
+      if (tabId === 2) throw new Error("No tab with id 2");
+      return await realGet(tabId);
+    });
+    mock.chrome.tabs.sendMessage.mockRejectedValueOnce(
+      new Error("Receiving end does not exist")
+    );
+    await import("../../src/background/service-worker.js");
+    await flushMicrotasks();
+
+    const opening = mock.events.command.emit("open-switcher", tabs[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    await opening;
+
+    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledWith({
+      target: { tabId: 1 },
+      files: ["dist/overlay.js"],
+    });
+    expect(mock.chrome.scripting.insertCSS).not.toHaveBeenCalled();
+    expect(mock.chrome.windows.create).not.toHaveBeenCalled();
+    const shown = mock.chrome.tabs.sendMessage.mock.calls.at(-1) as unknown as [
+      number,
+      { type: string; payload: { tabs: { id: number }[] } },
+    ];
+    expect(shown[0]).toBe(1);
+    expect(shown[1].type).toBe("ctrl-tab:show");
+    expect(shown[1].payload.tabs.map((tab) => tab.id)).toEqual([1, 3, 4, 5, 6]);
+  });
+
+  it("follows a tab whose id Chrome replaces", async () => {
+    const active = makeTab(1, 10, true, "https://example.test/1");
+    const recent = makeTab(2, 10, false, "https://example.test/2");
+    const mock = installChromeMock({
+      tabs: [active, recent],
+      windows: [
+        {
+          id: 10,
+          focused: true,
+          incognito: false,
+          alwaysOnTop: false,
+          type: "normal",
+          tabs: [active, recent],
+        },
+      ],
+    });
+    await import("../../src/background/service-worker.js");
+    await flushMicrotasks();
+
+    recent.id = 20;
+    await mock.events.tabReplaced.emit(20, 2);
+    const opening = mock.events.command.emit("open-switcher", active);
+    await vi.advanceTimersByTimeAsync(0);
+    await opening;
+
+    const shown = mock.chrome.tabs.sendMessage.mock.calls.at(-1) as unknown as [
+      number,
+      { payload: { tabs: { id: number }[] } },
+    ];
+    expect(shown[1].payload.tabs.map((tab) => tab.id)).toEqual([1, 20]);
+  });
+
+  it("switches at once when the page reports the shortcut key already released", async () => {
+    const tabs = [1, 2, 3].map((id) =>
+      makeTab(id, 10, id === 1, `https://example.test/${id}`)
+    );
+    const mock = installChromeMock({
+      tabs,
+      windows: [
+        {
+          id: 10,
+          focused: true,
+          incognito: false,
+          alwaysOnTop: false,
+          type: "normal",
+          tabs,
+        },
+      ],
+      storage: { "mru:stacks": { "10": [1, 2, 3] } },
+    });
+    let answerShow: ((response: { ok: boolean; released?: boolean }) => void) | undefined;
+    mock.chrome.tabs.sendMessage.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          answerShow = resolve;
+        })
+    );
+    await import("../../src/background/service-worker.js");
+    await flushMicrotasks();
+
+    const opening = mock.events.command.emit("open-switcher", tabs[0]);
+    await vi.waitFor(() => expect(answerShow).toBeDefined());
+    // A second press arrives while the first open is still in flight.
+    const second = mock.events.command.emit("open-switcher", tabs[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    answerShow?.({ ok: true, released: true });
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all([opening, second]);
+
+    // One press selects tab 2; the queued press moves on to tab 3.
+    expect(mock.chrome.tabs.update).toHaveBeenCalledWith(3, { active: true });
+    expect(mock.chrome.windows.create).not.toHaveBeenCalled();
+
+    // Nothing is left open: the next press starts a new switcher.
+    mock.chrome.tabs.sendMessage.mockClear();
+    const again = mock.events.command.emit("open-switcher", tabs[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    await again;
+    expect(mock.chrome.tabs.sendMessage).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ type: "ctrl-tab:show" })
+    );
+  });
+
+  it("loads the overlay script into a tab shortly after it becomes active", async () => {
+    const active = makeTab(1, 10, true, "https://example.test/1");
+    const mock = installChromeMock({
+      tabs: [active],
+      windows: [
+        {
+          id: 10,
+          focused: true,
+          incognito: false,
+          alwaysOnTop: false,
+          type: "normal",
+          tabs: [active],
+        },
+      ],
+    });
+    mock.chrome.tabs.sendMessage.mockRejectedValueOnce(
+      new Error("Receiving end does not exist")
+    );
+    await import("../../src/background/service-worker.js");
+    await flushMicrotasks();
+
+    await mock.events.tabActivated.emit({ tabId: 1, windowId: 10 });
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(mock.chrome.tabs.sendMessage).toHaveBeenCalledWith(1, {
+      type: "ctrl-tab:ping",
+    });
+    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledWith({
+      target: { tabId: 1 },
+      files: ["dist/overlay.js"],
+    });
+  });
 });

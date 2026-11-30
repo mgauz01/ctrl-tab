@@ -1,7 +1,17 @@
 import * as mru from "./mru.js";
 import * as thumbs from "./thumbnails.js";
-import type { BackgroundMessage, SwitcherPayload, SwitcherTab } from "../shared/types.js";
-import { OVERLAY_HIDE, OVERLAY_SHOW, OVERLAY_STEP } from "../shared/types.js";
+import type {
+  BackgroundMessage,
+  ShowResponse,
+  SwitcherPayload,
+  SwitcherTab,
+} from "../shared/types.js";
+import {
+  OVERLAY_HIDE,
+  OVERLAY_PING,
+  OVERLAY_SHOW,
+  OVERLAY_STEP,
+} from "../shared/types.js";
 
 const SWITCHER_LIMIT = 5;
 const FALLBACK_PATH = "dist/fallback.html";
@@ -82,29 +92,39 @@ function queueSwitcherStep(windowId: number, delta: number): void {
 }
 
 async function resolveSwitcherTabs(windowId: number): Promise<SwitcherTab[]> {
-  const ids = mru.getMruTabIds(windowId, SWITCHER_LIMIT);
-  const thumbsById = await thumbs.getThumbnails(ids);
+  // Read the whole stack, not only the first five: entries that no longer
+  // qualify (closed, moved, the switcher's own popup) must not leave gaps.
+  const ids = mru.getMruTabIds(windowId, mru.MAX_MRU);
 
-  const resolved = await Promise.all(
-    ids.map(async (id): Promise<SwitcherTab | null> => {
-      try {
-        const tab = await chrome.tabs.get(id);
-        if (tab.windowId !== windowId || tab.discarded) return null;
-        if (isSwitcherTab(id, tab.url)) return null;
-        return {
-          id,
-          title: tab.title ?? "",
-          url: tab.url ?? "",
-          favIconUrl: tab.favIconUrl,
-          thumbDataUrl: thumbsById.get(id),
-        };
-      } catch {
-        return null;
-      }
-    })
-  );
+  const [thumbsById, resolved] = await Promise.all([
+    thumbs.getThumbnails(ids),
+    Promise.all(
+      ids.map(async (id): Promise<chrome.tabs.Tab | null> => {
+        try {
+          const tab = await chrome.tabs.get(id);
+          if (tab.windowId !== windowId) return null;
+          if (isSwitcherTab(id, tab.url)) return null;
+          return tab;
+        } catch {
+          return null;
+        }
+      })
+    ),
+  ]);
 
-  return resolved.filter((t): t is SwitcherTab => t != null);
+  const out: SwitcherTab[] = [];
+  for (const tab of resolved) {
+    if (tab?.id == null) continue;
+    out.push({
+      id: tab.id,
+      title: tab.title ?? "",
+      url: tab.url ?? "",
+      favIconUrl: tab.favIconUrl,
+      thumbDataUrl: thumbsById.get(tab.id),
+    });
+    if (out.length === SWITCHER_LIMIT) break;
+  }
+  return out;
 }
 
 function clearSwitcherTimeout(windowId: number): void {
@@ -126,32 +146,58 @@ function armSwitcherTimeout(windowId: number): void {
   );
 }
 
-async function injectOverlay(tabId: number, payload: SwitcherPayload): Promise<void> {
+const scriptInjections = new Map<number, Promise<void>>();
+
+/** Injects the overlay script; concurrent calls for one tab share one injection. */
+function injectOverlayScript(tabId: number): Promise<void> {
+  let pending = scriptInjections.get(tabId);
+  if (!pending) {
+    pending = chrome.scripting
+      .executeScript({ target: { tabId }, files: ["dist/overlay.js"] })
+      .then(() => undefined)
+      .finally(() => scriptInjections.delete(tabId));
+    scriptInjections.set(tabId, pending);
+  }
+  return pending;
+}
+
+/**
+ * Loads the overlay script into a tab ahead of time. The script then sees the
+ * shortcut key go down and up, so a quick tap is not mistaken for a held key,
+ * and the first open needs no injection.
+ */
+async function prepareTab(tabId: number): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, {
-      type: OVERLAY_SHOW,
-      payload,
-    });
-    return;
+    if (!scriptInjections.has(tabId)) {
+      await chrome.tabs.sendMessage(tabId, { type: OVERLAY_PING });
+      return;
+    }
   } catch {
     /* not injected yet */
   }
   try {
-    await chrome.scripting.insertCSS({
-      target: { tabId },
-      files: ["dist/overlay.css"],
-    });
+    await injectOverlayScript(tabId);
   } catch {
-    /* already inserted */
+    /* restricted page, or the tab is gone */
   }
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["dist/overlay.js"],
-  });
-  await chrome.tabs.sendMessage(tabId, {
-    type: OVERLAY_SHOW,
-    payload,
-  });
+}
+
+/** Shows the overlay in a tab. Returns true if the page reports the key released. */
+async function injectOverlay(tabId: number, payload: SwitcherPayload): Promise<boolean> {
+  const show = async (): Promise<boolean> => {
+    const response = (await chrome.tabs.sendMessage(tabId, {
+      type: OVERLAY_SHOW,
+      payload,
+    })) as ShowResponse | undefined;
+    return response?.released === true;
+  };
+  try {
+    return await show();
+  } catch {
+    /* not injected yet */
+  }
+  await injectOverlayScript(tabId);
+  return await show();
 }
 
 async function computePopupBounds(
@@ -217,6 +263,7 @@ async function openPopupSwitcher(
       await chrome.tabs.sendMessage(existing.tabId, {
         type: OVERLAY_SHOW,
         payload,
+        popup: true,
       });
       openSwitchers.set(windowId, { tabId: existing.tabId });
       return;
@@ -268,6 +315,7 @@ async function openPopupSwitcher(
     await chrome.tabs.sendMessage(ref.tabId, {
       type: OVERLAY_SHOW,
       payload,
+      popup: true,
     });
     openSwitchers.set(windowId, { tabId: ref.tabId });
   } catch {
@@ -307,7 +355,11 @@ async function resizePopup(parentWindowId: number, height: number): Promise<void
   }
 }
 
-async function showSwitcher(windowId: number, backwards = false): Promise<void> {
+async function showSwitcher(
+  windowId: number,
+  backwards = false,
+  knownActive?: chrome.tabs.Tab
+): Promise<void> {
   removedWindows.delete(windowId);
   openingSwitchers.add(windowId);
   try {
@@ -320,15 +372,29 @@ async function showSwitcher(windowId: number, backwards = false): Promise<void> 
       windowId,
     };
 
-    const [active] = await chrome.tabs.query({ active: true, windowId });
+    const active =
+      knownActive ?? (await chrome.tabs.query({ active: true, windowId }))[0];
     if (active?.id != null && isInjectableUrl(active.url)) {
+      let released: boolean | null = null;
       try {
-        await injectOverlay(active.id, payload);
+        released = await injectOverlay(active.id, payload);
+      } catch {
+        /* fall through to the popup */
+      }
+      if (released === true) {
+        // A quick tap: the key came up before the overlay could open. Switch
+        // now, counting any extra presses that arrived in the meantime.
+        const extra = pendingSteps.get(windowId) ?? 0;
+        pendingSteps.delete(windowId);
+        const n = tabs.length;
+        const index = (((payload.selectedIndex + extra) % n) + n) % n;
+        await commitTab(windowId, tabs[index]!.id);
+        return;
+      }
+      if (released === false) {
         openSwitchers.set(windowId, { tabId: active.id });
         armSwitcherTimeout(windowId);
         return;
-      } catch {
-        /* fall through */
       }
     }
     await openPopupSwitcher(windowId, payload);
@@ -392,18 +458,22 @@ function scheduleCapture(windowId: number, tabId: number): void {
     tabId,
     setTimeout(() => {
       captureTimers.delete(tabId);
+      void prepareTab(tabId);
       void thumbs.captureTabThumbnail(windowId, tabId);
     }, CAPTURE_DEBOUNCE_MS)
   );
 }
 
-chrome.commands.onCommand.addListener(async (command) => {
+chrome.commands.onCommand.addListener(async (command, commandTab) => {
   const delta =
     command === "open-switcher" ? 1 : command === "open-switcher-back" ? -1 : 0;
   if (delta === 0) return;
 
   await ensureMruReady();
-  const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  // Chrome passes the active tab with the command; query only if it did not.
+  const active =
+    commandTab ??
+    (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (active?.windowId == null) return;
 
   const popupParent = findParentByPopupWindow(active.windowId);
@@ -428,7 +498,7 @@ chrome.commands.onCommand.addListener(async (command) => {
     return;
   }
 
-  await showSwitcher(active.windowId, delta < 0);
+  await showSwitcher(active.windowId, delta < 0, active);
 });
 
 chrome.runtime.onMessage.addListener(
@@ -484,6 +554,11 @@ chrome.tabs.onAttached.addListener((tabId, attachInfo) => {
   mru.onTabAttached(tabId, attachInfo.newWindowId);
 });
 
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+  mru.onTabReplaced(addedTabId, removedTabId);
+  void thumbs.removeThumbnail(removedTabId);
+});
+
 chrome.windows.onRemoved.addListener((closedWindowId) => {
   if (openingSwitchers.has(closedWindowId)) {
     removedWindows.add(closedWindowId);
@@ -494,6 +569,7 @@ chrome.windows.onRemoved.addListener((closedWindowId) => {
   pendingSteps.delete(closedWindowId);
   clearSwitcherTimeout(closedWindowId);
   openSwitchers.delete(closedWindowId);
+  mru.onWindowRemoved(closedWindowId);
   if (popups.has(closedWindowId)) {
     void closePopup(closedWindowId);
   }
