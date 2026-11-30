@@ -112,4 +112,46 @@ describe("MRU stacks", () => {
       expect(mock.storage["mru:stacks"]).toEqual({ "10": [2, 1] });
     });
   });
+
+  it("keeps a tab's place in the stack when Chrome replaces its id", async () => {
+    installChromeMock();
+    const mru = await import("../../src/background/mru.js");
+    mru.onTabActivated(10, 3);
+    mru.onTabActivated(10, 2);
+    mru.onTabActivated(10, 1);
+
+    mru.onTabReplaced(20, 2);
+
+    expect(mru.getMruTabIds(10)).toEqual([1, 20, 3]);
+  });
+
+  it("forgets a window's stack when the window closes", async () => {
+    const mock = installChromeMock();
+    const mru = await import("../../src/background/mru.js");
+    mru.onTabActivated(10, 1);
+    mru.onTabActivated(11, 2);
+
+    mru.onWindowRemoved(10);
+    await vi.waitFor(() =>
+      expect(mock.storage["mru:stacks"]).toEqual({ "11": [2] })
+    );
+
+    expect(mru.getMruTabIds(10)).toEqual([]);
+  });
+
+  it("seeds at most the stack capacity from a window with many tabs", async () => {
+    installChromeMock();
+    const mru = await import("../../src/background/mru.js");
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      ...windowTabs[0]!,
+      id: 100 + i,
+      index: i,
+      active: i === 0,
+    }));
+
+    mru.seedFromWindow(10, many);
+
+    expect(mru.getMruTabIds(10, 100)).toHaveLength(mru.MAX_MRU);
+    expect(mru.getMruTabIds(10, 1)).toEqual([100]);
+  });
 });

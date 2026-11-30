@@ -58,6 +58,9 @@ describe("fallback popup", () => {
     );
 
     expect(document.querySelectorAll("#ctrl-tab-root")).toHaveLength(1);
+    expect(
+      document.getElementById("ctrl-tab-root")?.getAttribute("data-variant")
+    ).toBe("popup");
     expect(mock.chrome.runtime.sendMessage).toHaveBeenCalledWith({
       type: "RESIZE_POPUP",
       windowId: 10,

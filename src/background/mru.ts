@@ -1,4 +1,4 @@
-const MAX_MRU = 8;
+export const MAX_MRU = 8;
 const STORAGE_KEY = "mru:stacks";
 
 const stacks = new Map<number, number[]>();
@@ -75,6 +75,23 @@ export function onTabDetached(tabId: number, _oldWindowId: number): void {
   onTabRemoved(tabId);
 }
 
+/** Chrome can give a tab a new id (for example when it discards the tab). */
+export function onTabReplaced(addedTabId: number, removedTabId: number): void {
+  let changed = false;
+  for (const stack of stacks.values()) {
+    const idx = stack.indexOf(removedTabId);
+    if (idx < 0) continue;
+    if (stack.includes(addedTabId)) stack.splice(idx, 1);
+    else stack[idx] = addedTabId;
+    changed = true;
+  }
+  if (changed) persist();
+}
+
+export function onWindowRemoved(windowId: number): void {
+  if (stacks.delete(windowId)) persist();
+}
+
 export function onTabAttached(tabId: number, newWindowId: number): void {
   let stack = stacks.get(newWindowId);
   if (!stack) {
@@ -101,7 +118,10 @@ export function seedFromWindow(
     .filter((t) => t.id != null && t.id !== active?.id)
     .map((t) => t.id!)
     .reverse();
-  const stack = active?.id != null ? [active.id, ...rest] : rest;
+  const stack = (active?.id != null ? [active.id, ...rest] : rest).slice(
+    0,
+    MAX_MRU
+  );
   if (stack.length) {
     stacks.set(windowId, stack);
     persist();

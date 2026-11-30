@@ -1,14 +1,16 @@
-#ctrl-tab-root {
-  all: initial;
-  position: fixed;
-  inset: 0;
-  z-index: 2147483647;
-  pointer-events: none;
-  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  color-scheme: dark light;
+:host {
+  all: initial !important;
+  display: block !important;
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif !important;
+  color-scheme: dark light !important;
+  outline: none !important;
 }
 
-#ctrl-tab-root * {
+* {
   box-sizing: border-box;
 }
 
@@ -168,4 +170,17 @@
 .ctrl-tab-placeholder img {
   width: 45px;
   height: 45px;
+}
+
+/* Popup fallback (extension page): the window itself is the panel. */
+:host([data-variant="popup"]) .ctrl-tab-panel {
+  height: 100vh;
+  max-height: none;
+  justify-content: center;
+  padding: 14px 12px;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-top: none;
+  box-shadow: none;
 }

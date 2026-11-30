@@ -21,7 +21,7 @@ function requestTightFit(windowId: number): void {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === OVERLAY_SHOW && msg.payload) {
     const payload = msg.payload as SwitcherPayload;
-    showSwitcher(payload);
+    showSwitcher(payload, "popup");
     requestTightFit(payload.windowId);
     sendResponse({ ok: true });
     return true;

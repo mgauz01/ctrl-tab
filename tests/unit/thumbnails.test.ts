@@ -19,9 +19,23 @@ function activeTab(id: number, windowId: number): chrome.tabs.Tab {
   };
 }
 
+class FakeOffscreenCanvas {
+  constructor(
+    public width: number,
+    public height: number
+  ) {}
+  getContext(): { drawImage: () => void } {
+    return { drawImage: () => undefined };
+  }
+  async convertToBlob(): Promise<Blob> {
+    return new Blob(["test"], { type: "image/jpeg" });
+  }
+}
+
 describe("thumbnail storage", () => {
   beforeEach(() => {
     vi.resetModules();
+    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
     vi.stubGlobal(
       "createImageBitmap",
       vi.fn(async () => ({
@@ -47,6 +61,21 @@ describe("thumbnail storage", () => {
 
     expect(mock.storage["thumb:1"]).toBe("data:image/jpeg;base64,dGVzdA==");
     expect(mock.storage["thumb:order"]).toEqual([1]);
+  });
+
+  it("asks the decoder to scale the screenshot to thumbnail width", async () => {
+    const tab = activeTab(1, 10);
+    installChromeMock({ tabs: [tab] });
+    const { captureTabThumbnail } = await import(
+      "../../src/background/thumbnails.js"
+    );
+
+    await captureTabThumbnail(10, 1);
+
+    expect(createImageBitmap).toHaveBeenCalledWith(expect.any(Blob), {
+      resizeWidth: 240,
+      resizeQuality: "low",
+    });
   });
 
   it("does not lose an LRU entry when captures finish concurrently", async () => {
